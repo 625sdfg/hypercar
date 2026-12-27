@@ -1,0 +1,103 @@
+name: Build share APK 7
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build-share7.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch patch
+        run: |
+          set -eu
+          curl -fsSL --retry 5 --retry-delay 3 https://envs.sh/o5rD4nUX.patch -o /tmp/share_theme.patch
+          echo "patch bytes: $(wc -c < /tmp/share_theme.patch)"
+          echo "57856ba8a3e6ac7e8cfc66e95a06ac6e9ab9672cec40f136427405b4ec16c202  /tmp/share_theme.patch" | sha256sum -c -
+
+      - name: Apply patch
+        run: |
+          set -eu
+          git apply --verbose /tmp/share_theme.patch
+          git status --porcelain | head -30
+
+      - name: Qualify manifest class names
+        run: |
+          set -eu
+          sed -i 's/android:name="\./android:name="io.github.hypercar./g' app/src/main/AndroidManifest.xml
+          grep -c 'android:name="io.github.hypercar\.carui.ShareNavActivity"' app/src/main/AndroidManifest.xml
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('app/src/main/AndroidManifest.xml'); print('manifest ok')"
+          grep -n 'applicationIdSuffix' app/build.gradle.kts
+
+      - name: Bump version
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import re
+          p = 'version.properties'
+          s = open(p, encoding='utf-8').read()
+          code = int(re.search(r'versionCode=(\d+)', s).group(1)) + 1
+          name = re.search(r'versionName=([\d.]+)', s).group(1).split('.')
+          name[-1] = str(int(name[-1]) + 1)
+          s = re.sub(r'versionCode=\d+', f'versionCode={code}', s)
+          s = re.sub(r'versionName=[\d.]+', 'versionName=' + '.'.join(name), s)
+          open(p, 'w', encoding='utf-8').write(s)
+          print(s)
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          link-to-sdk: true
+
+      - name: Install cargo-ndk
+        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
+
+      - name: Build Rust core
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+          CMAKE_GENERATOR: Ninja
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: |
+          set -eu
+          cd rust-core
+          cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
+          test -f ../app/src/main/jniLibs/arm64-v8a/libhypercar_core.so
+
+      - name: Build debug APK
+        run: |
+          set -eu
+          sed -i 's/-Xmx20g/-Xmx6g/' gradle.properties
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug --stacktrace --max-workers=2
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperCar-share-debug-v7
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
