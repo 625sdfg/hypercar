@@ -22,7 +22,7 @@ jobs:
           set -eu
           curl -fsSL --retry 3 https://envs.sh/GERiADAA.patch -o /tmp/share_nav.patch || \
             curl -fsSL --retry 3 https://dpaste.org/bxofK/raw -o /tmp/share_nav.patch
-          git apply --verbose /tmp/share_nav.patch
+          git apply --verbose --exclude=version.properties /tmp/share_nav.patch
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
